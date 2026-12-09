@@ -287,7 +287,7 @@ class BaseDepthTransform(BaseTransform):
             cur_lidar2image = lidar2image[b]
 
             # inverse aug
-            cur_coords -= cur_lidar_aug_matrix[:3, 3]
+            cur_coords = cur_coords - cur_lidar_aug_matrix[:3, 3]
             cur_coords = torch.inverse(cur_lidar_aug_matrix[:3, :3]).matmul(
                 cur_coords.transpose(1, 0)
             )

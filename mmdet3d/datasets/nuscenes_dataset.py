@@ -312,7 +312,7 @@ class NuScenesDataset(Custom3DDataset):
                 gt_labels_3d.append(self.CLASSES.index(cat))
             else:
                 gt_labels_3d.append(-1)
-        gt_labels_3d = np.array(gt_labels_3d)
+        gt_labels_3d = np.array(gt_labels_3d, dtype=np.int64)
 
         if self.with_velocity:
             gt_velocity = info["gt_velocity"][mask]

@@ -80,7 +80,8 @@ def create_nuscenes_infos(root_path,
     train_nusc_infos, val_nusc_infos = _fill_trainval_infos(
         nusc, train_scenes, val_scenes, test, max_sweeps=max_sweeps, max_radar_sweeps=max_radar_sweeps)
 
-    metadata = dict(version=version)
+    metadata = dict(version=version, box_origin='bottom_center',
+                    box_convention='wlh_legacy_yaw')
     if test:
         print('test sample: {}'.format(len(train_nusc_infos)))
         data = dict(infos=train_nusc_infos, metadata=metadata)
@@ -144,7 +145,8 @@ def _fill_trainval_infos(nusc,
                          val_scenes,
                          test=False,
                          max_sweeps=10, 
-                         max_radar_sweeps=10):
+                         max_radar_sweeps=10,
+                         samples=None):
     """Generate the train/val infos from the raw data.
     Args:
         nusc (:obj:`NuScenes`): Dataset class in the nuScenes dataset.
@@ -154,20 +156,18 @@ def _fill_trainval_infos(nusc,
             annotations can be accessed. Default: False.
         max_sweeps (int): Max number of sweeps. Default: 10.
         max_radar_sweeps (int): Max number of radar sweeps. Default: 10.
+        samples (list[dict], optional): Explicit subset of raw samples.
     Returns:
         tuple[list[dict]]: Information of training set and validation set
             that will be saved to the info file.
     """
     train_nusc_infos = []
     val_nusc_infos = []
-    token2idx = {}
-
-    i_ = 0
-
-    for sample in mmcv.track_iter_progress(nusc.sample):
-        # i_ += 1 
-        # if i_ > 6: 
-        #     break 
+    split_scenes = set(train_scenes) | set(val_scenes)
+    for sample in mmcv.track_iter_progress(
+            nusc.sample if samples is None else samples):
+        if sample['scene_token'] not in split_scenes:
+            raise ValueError(f"Sample {sample['token']} is outside the split")
 
         lidar_token = sample['data']['LIDAR_TOP']
         sd_rec = nusc.get('sample_data', sample['data']['LIDAR_TOP'])
@@ -260,6 +260,8 @@ def _fill_trainval_infos(nusc,
             ]
             locs = np.array([b.center for b in boxes]).reshape(-1, 3)
             dims = np.array([b.wlh for b in boxes]).reshape(-1, 3)
+            # The dataset reader and box coder expect bottom-centered boxes.
+            locs[:, 2] -= dims[:, 2] / 2
             rots = np.array([b.orientation.yaw_pitch_roll[0]
                              for b in boxes]).reshape(-1, 1)
             velocity = np.array(
@@ -279,7 +281,7 @@ def _fill_trainval_infos(nusc,
             for i in range(len(names)):
                 if names[i] in NuScenesDataset.NameMapping:
                     names[i] = NuScenesDataset.NameMapping[names[i]]
-            names = np.array(names)
+            names = np.array(names, dtype=str)
             # we need to convert rot to SECOND format.
             gt_boxes = np.concatenate([locs, dims, -rots - np.pi / 2], axis=1)
             assert len(gt_boxes) == len(
@@ -295,28 +297,17 @@ def _fill_trainval_infos(nusc,
 
         if sample['scene_token'] in train_scenes:
             train_nusc_infos.append(info)
-            token2idx[info['token']] = ('train', len(train_nusc_infos) - 1)
         else:
             val_nusc_infos.append(info)
-            token2idx[info['token']] = ('val', len(val_nusc_infos) - 1)
-    
-    for info in train_nusc_infos:
-        prev_token = info['prev_token']
-        if prev_token == '':
-            info['prev'] = -1
-        else:
-            prev_set, prev_idx = token2idx[prev_token]
-            assert prev_set == 'train'
-            info['prev'] = prev_idx
 
-    for info in val_nusc_infos:
-        prev_token = info['prev_token']
-        if prev_token == '':
-            info['prev'] = -1
-        else:
-            prev_set, prev_idx = token2idx[prev_token]
-            assert prev_set == 'val'
-            info['prev'] = prev_idx
+    for infos in (train_nusc_infos, val_nusc_infos):
+        infos.sort(key=lambda info: info['timestamp'])
+        token2idx = {info['token']: i for i, info in enumerate(infos)}
+        for info in infos:
+            prev_token = info['prev_token']
+            if prev_token and prev_token not in token2idx and samples is None:
+                raise ValueError(f"Missing previous sample {prev_token}")
+            info['prev'] = token2idx.get(prev_token, -1)
 
     return train_nusc_infos, val_nusc_infos
 
@@ -348,8 +339,6 @@ def obtain_sensor2top(nusc,
                          sd_rec['calibrated_sensor_token'])
     pose_record = nusc.get('ego_pose', sd_rec['ego_pose_token'])
     data_path = str(nusc.get_sample_data_path(sd_rec['token']))
-    if os.getcwd() in data_path:  # path from lyftdataset is absolute path
-        data_path = data_path.split(f'{os.getcwd()}/')[-1]  # relative path
     sweep = {
         'data_path': data_path,
         'type': sensor_type,
